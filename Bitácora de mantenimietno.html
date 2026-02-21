@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mantenimiento ⚙️</title>
+
+<style>
+:root {
+    --bg-body:#f4f6f8;
+    --bg-container:#fff;
+    --text-color:#333;
+    --border-color:#ccc;
+    --section-color:#0b5ed7;
+    --input-bg:#fff;
+}
+body.dark {
+    --bg-body:#121212;
+    --bg-container:#1e1e1e;
+    --text-color:#eaeaea;
+    --border-color:#444;
+    --section-color:#4dabf7;
+    --input-bg:#2b2b2b;
+}
+body {
+    font-family: Arial, Helvetica, sans-serif;
+    background:var(--bg-body);
+    color:var(--text-color);
+    margin:0;
+}
+.container {
+    max-width:1000px;
+    margin:40px auto;
+    background:var(--bg-container);
+    padding:30px;
+    border-radius:8px;
+    box-shadow:0 4px 10px rgba(0,0,0,.15);
+}
+h1{text-align:center;}
+h2{
+    color:var(--section-color);
+    border-bottom:2px solid var(--section-color);
+}
+label{font-weight:bold; margin-top:10px; display:block;}
+input,select,textarea{
+    width:100%; padding:10px;
+    border:1px solid var(--border-color);
+    border-radius:5px;
+    background:var(--input-bg);
+    color:var(--text-color);
+}
+.row{display:grid; grid-template-columns:1fr 1fr; gap:15px;}
+.actividad{
+    border:1px solid var(--border-color);
+    padding:20px;
+    border-radius:6px;
+    margin-top:20px;
+}
+.btn{
+    background:#0b5ed7; color:#fff;
+    padding:12px; border:none;
+    border-radius:6px; cursor:pointer;
+    width:100%; margin-top:15px;
+}
+.btn-secondary{background:#6c757d;}
+.btn-toggle{background:#198754;}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<button class="btn btn-toggle" onclick="toggleModo()">Modo claro / oscuro</button>
+
+<h1>Mantenimiento ⚙️</h1>
+
+<h2>Datos de turno</h2>
+<div class="row">
+    <input type="date" id="fecha">
+    <select id="turno">
+        <option value="">Seleccione</option>
+        <option>Matutino</option>
+        <option>Vespertino</option>
+        <option>Nocturno</option>
+    </select>
+</div>
+
+<input type="text" id="responsable" placeholder="Nombre completo">
+
+<h2>Comentarios</h2>
+<textarea rows="3" id="comentarios"></textarea>
+
+<h2>Actividades</h2>
+
+<div id="actividades">
+<div class="actividad">
+    <input placeholder="Área">
+    <select>
+        <option>Preventivo</option>
+        <option>Correctivo</option>
+        <option>Predictivo</option>
+    </select>
+    <select>
+        <option>Alta</option>
+        <option>Media</option>
+        <option>Baja</option>
+    </select>
+    <input type="number" placeholder="Tiempo de paro (hrs)">
+    <textarea placeholder="Descripción"></textarea>
+    <textarea placeholder="Acciones"></textarea>
+    <input placeholder="Refacciones">
+    <select>
+        <option>Operando</option>
+        <option>Operando con observaciones</option>
+        <option>Siguiente turno continua</option>
+        <option>Fuera de servicio</option>
+    </select>
+</div>
+</div>
+
+<button class="btn btn-secondary" onclick="agregarActividad()">Agregar actividad</button>
+<button class="btn" onclick="guardarRegistro()">Registrar Bitácora</button>
+<button class="btn btn-secondary" onclick="exportarCSV()">Exportar CSV (Power BI)</button>
+
+<h2>Resumen de Mantenimientos</h2>
+<canvas id="graficaTipos"></canvas>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+/* ===== IndexedDB ===== */
+let db;
+let grafica;
+
+const req = indexedDB.open("bitacoraDB",1);
+
+req.onupgradeneeded = e => {
+    db = e.target.result;
+    db.createObjectStore("registros",{keyPath:"id",autoIncrement:true});
+};
+
+req.onsuccess = e => {
+    db = e.target.result;
+    cargarGrafica();
+};
+
+/* ===== UI ===== */
+function toggleModo(){
+    document.body.classList.toggle("dark");
+}
+
+function agregarActividad(){
+    const cont=document.getElementById("actividades");
+    const copia=cont.children[0].cloneNode(true);
+    copia.querySelectorAll("input,textarea").forEach(e=>e.value="");
+    cont.appendChild(copia);
+}
+
+/* ===== Guardar ===== */
+function guardarRegistro(){
+    const actividades=[];
+    document.querySelectorAll(".actividad").forEach(a=>{
+        const c=a.querySelectorAll("input,select,textarea");
+        actividades.push({
+            area:c[0].value,
+            tipo:c[1].value,
+            prioridad:c[2].value,
+            tiempo:c[3].value,
+            descripcion:c[4].value,
+            acciones:c[5].value,
+            refacciones:c[6].value,
+            estado:c[7].value
+        });
+    });
+
+    const tx=db.transaction("registros","readwrite");
+    tx.objectStore("registros").add({
+        fecha:document.getElementById("fecha").value,
+        turno:document.getElementById("turno").value,
+        responsable:document.getElementById("responsable").value,
+        comentarios:document.getElementById("comentarios").value,
+        actividades
+    });
+
+    tx.oncomplete = () => {
+        alert("Registro guardado ✅");
+        cargarGrafica();
+    };
+}
+
+/* ===== Gráfica tipo Forms ===== */
+function cargarGrafica(){
+    const conteo={Preventivo:0,Correctivo:0,Predictivo:0};
+
+    const tx=db.transaction("registros","readonly");
+    const store=tx.objectStore("registros");
+
+    store.openCursor().onsuccess=e=>{
+        const cursor=e.target.result;
+        if(cursor){
+            cursor.value.actividades.forEach(a=>{
+                if(conteo[a.tipo]!==undefined) conteo[a.tipo]++;
+            });
+            cursor.continue();
+        } else {
+            if(grafica) grafica.destroy();
+            grafica=new Chart(
+                document.getElementById("graficaTipos"),
+                {
+                    type:"bar",
+                    data:{
+                        labels:Object.keys(conteo),
+                        datasets:[{
+                            label:"Cantidad de mantenimientos",
+                            data:Object.values(conteo)
+                        }]
+                    }
+                }
+            );
+        }
+    };
+}
+
+/* ===== Exportar CSV ===== */
+function exportarCSV(){
+    const tx=db.transaction("registros","readonly");
+    const store=tx.objectStore("registros");
+
+    store.getAll().onsuccess=e=>{
+        let csv="Fecha,Turno,Responsable,Area,Tipo,Prioridad,Tiempo,Estado\n";
+        e.target.result.forEach(r=>{
+            r.actividades.forEach(a=>{
+                csv+=`${r.fecha},${r.turno},${r.responsable},${a.area},${a.tipo},${a.prioridad},${a.tiempo},${a.estado}\n`;
+            });
+        });
+
+        const blob=new Blob([csv],{type:"text/csv"});
+        const link=document.createElement("a");
+        link.href=URL.createObjectURL(blob);
+        link.download="Bitacora_Mantenimiento.csv";
+        link.click();
+    };
+}
+</script>
+
+</body>
+</html>
